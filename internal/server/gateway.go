@@ -19,20 +19,37 @@ type Store interface {
 	Healthy() bool
 }
 
+// GatewayOption configures optional behavior on Gateway.
+type GatewayOption func(*Gateway)
+
+// WithAuthenticator attaches an Authenticator for POST /v1/events and POST /.
+func WithAuthenticator(auth Authenticator) GatewayOption {
+	return func(g *Gateway) {
+		g.auth = auth
+	}
+}
+
 // Gateway serves CloudEvents v1.0 HTTP ingress (both structured and binary modes) and health checks.
 type Gateway struct {
 	store         Store
 	subjectPrefix string
 	logger        *slog.Logger
+	auth          Authenticator
 }
 
 // NewGateway creates a CloudEvents HTTP gateway.
-func NewGateway(store Store, subjectPrefix string, logger *slog.Logger) *Gateway {
-	return &Gateway{
+func NewGateway(store Store, subjectPrefix string, logger *slog.Logger, opts ...GatewayOption) *Gateway {
+	gw := &Gateway{
 		store:         store,
 		subjectPrefix: subjectPrefix,
 		logger:        logger,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(gw)
+		}
+	}
+	return gw
 }
 
 // Handler returns the HTTP mux exposing /health, /v1/events, and /.
@@ -53,6 +70,15 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
+	var clientID string
+	if g.auth != nil {
+		principal, err := g.auth.Authenticate(r)
+		if err != nil {
+			g.writeAuthError(w, r, err)
+			return
+		}
+		clientID = principal.ClientID
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEventBodyBytes)
 	ev, err := cloudevents.NewEventFromHTTPRequest(r)
 	if err != nil {
@@ -96,6 +122,7 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 
 	if g.logger != nil {
 		g.logger.InfoContext(r.Context(), "cloud event accepted",
+			"client_id", clientID,
 			"event_id", ev.ID(),
 			"event_type", ev.Type(),
 			"source", ev.Source(),
@@ -106,6 +133,24 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"id":      ev.ID(),
 		"subject": subject,
+	})
+}
+
+func (g *Gateway) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	authErr := authErrorFrom(err)
+	if authErr.Status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="keryx"`)
+	}
+	if g.logger != nil {
+		g.logger.WarnContext(r.Context(), "cloud event request rejected",
+			"status", authErr.Status,
+			"code", authErr.Code,
+			"error", err,
+		)
+	}
+	writeJSON(w, authErr.Status, map[string]any{
+		"error":   authErr.Code,
+		"message": authErr.Message,
 	})
 }
 
