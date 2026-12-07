@@ -3,15 +3,20 @@ module github.com/heliantheons/keryx
 go 1.26.0
 
 require (
+	aidanwoods.dev/go-paseto v1.6.0
 	github.com/cloudevents/sdk-go/v2 v2.16.2
-	github.com/heliantheons/common v0.0.4
+	github.com/heliantheons/aegis-go/service v0.0.3
+	github.com/heliantheons/aegis-go/utilities v0.0.3
+	github.com/heliantheons/common v0.0.5
 	github.com/nats-io/nats.go v1.49.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
+	aidanwoods.dev/go-result v0.3.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
+	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

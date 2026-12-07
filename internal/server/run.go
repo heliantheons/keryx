@@ -47,6 +47,10 @@ func RunFromEnv() error {
 	if err != nil {
 		return err
 	}
+	authenticator, err := buildAuthenticator(logger)
+	if err != nil {
+		return err
+	}
 
 	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -74,7 +78,7 @@ func RunFromEnv() error {
 		return err
 	}
 
-	gateway := NewGateway(&natsStore{conn: nc, js: js}, cfg.Stream.SubjectPrefix, logger)
+	gateway := NewGateway(&natsStore{conn: nc, js: js}, cfg.Stream.SubjectPrefix, logger, WithAuthenticator(authenticator))
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           gateway.Handler(),
@@ -175,4 +179,30 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("KERYX_AUTH_DISABLED")), "true") {
+		logger.Warn("keryx SAT authentication disabled via KERYX_AUTH_DISABLED=true")
+		return nil, nil
+	}
+	aegisEndpoint := strings.TrimSpace(os.Getenv("KERYX_AEGIS_ENDPOINT"))
+	if aegisEndpoint == "" {
+		return nil, errors.New("keryx: KERYX_AEGIS_ENDPOINT is required unless KERYX_AUTH_DISABLED=true")
+	}
+	audience := envOrDefault("KERYX_AEGIS_AUDIENCE", defaultAegisAudience)
+	requiredScope := defaultRequiredScope
+	if rawScope, ok := os.LookupEnv("KERYX_AUTH_REQUIRED_SCOPE"); ok {
+		requiredScope = strings.TrimSpace(rawScope)
+	}
+	var allowedClients []string
+	if rawClients := strings.TrimSpace(os.Getenv("KERYX_AUTH_ALLOWED_CLIENTS")); rawClients != "" {
+		allowedClients = strings.Split(rawClients, ",")
+	}
+	return NewSATAuthenticator(SATAuthenticatorConfig{
+		AegisEndpoint:  aegisEndpoint,
+		Audience:       audience,
+		RequiredScope:  requiredScope,
+		AllowedClients: allowedClients,
+	})
 }
