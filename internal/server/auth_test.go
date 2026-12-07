@@ -53,7 +53,6 @@ func TestGatewaySATAuthentication(t *testing.T) {
 
 	auth, err := NewSATAuthenticator(SATAuthenticatorConfig{
 		Audience:          "keryx",
-		RequiredScope:     "events:publish",
 		AllowedClients:    []string{"chaos"},
 		PublicKeyProvider: pubProvider,
 	})
@@ -71,35 +70,29 @@ func TestGatewaySATAuthentication(t *testing.T) {
 		ClientID("chaos").
 		Audience("keryx").
 		ExpiresIn(5*time.Minute).
-		Build(tokendef.NewServiceAccessTokenBuilder().Scope("events:publish")))
+		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	wrongAudSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
 		ClientID("chaos").
 		Audience("other").
 		ExpiresIn(5*time.Minute).
-		Build(tokendef.NewServiceAccessTokenBuilder().Scope("events:publish")))
-
-	wrongScopeSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
-		Issuer("https://aegis.example/api").
-		ClientID("chaos").
-		Audience("keryx").
-		ExpiresIn(5*time.Minute).
-		Build(tokendef.NewServiceAccessTokenBuilder().Scope("mail:send")))
+		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	disallowedClientSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
 		ClientID("aegis").
 		Audience("keryx").
 		ExpiresIn(5*time.Minute).
-		Build(tokendef.NewServiceAccessTokenBuilder().Scope("events:publish")))
+		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	uatToken := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
 		ClientID("chaos").
 		Audience("keryx").
+		Subject("v4.local.encrypted-user").
 		ExpiresIn(5*time.Minute).
-		Build(tokendef.NewUserAccessTokenBuilder().Scope("events:publish")))
+		Build(tokendef.NewUserAccessTokenBuilder()))
 
 	tests := []struct {
 		name       string
@@ -109,8 +102,7 @@ func TestGatewaySATAuthentication(t *testing.T) {
 		{name: "missing header", authHeader: "", wantStatus: http.StatusUnauthorized},
 		{name: "malformed token", authHeader: "Bearer not-a-paseto", wantStatus: http.StatusUnauthorized},
 		{name: "wrong audience", authHeader: "Bearer " + wrongAudSAT, wantStatus: http.StatusUnauthorized},
-		{name: "uat rejected", authHeader: "Bearer " + uatToken, wantStatus: http.StatusForbidden},
-		{name: "wrong scope", authHeader: "Bearer " + wrongScopeSAT, wantStatus: http.StatusForbidden},
+		{name: "uat rejected", authHeader: "Bearer " + uatToken, wantStatus: http.StatusUnauthorized},
 		{name: "client not in allowlist", authHeader: "Bearer " + disallowedClientSAT, wantStatus: http.StatusForbidden},
 		{name: "valid sat", authHeader: "Bearer " + validSAT, wantStatus: http.StatusAccepted},
 	}
