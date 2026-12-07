@@ -22,10 +22,10 @@ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX
 github.com/google/gofuzz v1.0.0/go.mod h1:dBl0BpW6vV/+mYPU4Po3pmUjxk6FQPldtuIdl/M65Eg=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/heliantheons/aegis-go/service v0.0.3 h1:TyNYYepT9Z+Iwt9pFG3xI/Oqjo1I70CsEuZP9KrSa/0=
-github.com/heliantheons/aegis-go/service v0.0.3/go.mod h1:XXtDCe4MRa+uJn/7sBd1KbCgGW5csTRH3/rmXvvBwYw=
-github.com/heliantheons/aegis-go/utilities v0.0.3 h1:D3WXBdhq9/hg6iMvi68Mp5HXwADcra+KdorSCCHbth8=
-github.com/heliantheons/aegis-go/utilities v0.0.3/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
+github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fGtilgZTd/B58DWk=
+github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
+github.com/heliantheons/aegis-go/utilities v0.0.4 h1:fY+G8L6X7ByM6X6W5R9WPRBAoCUkDfOdEU8YBJh6Il8=
+github.com/heliantheons/aegis-go/utilities v0.0.4/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
 github.com/heliantheons/common v0.0.5 h1:L6kB+9aGFGGWcYqnvPspVF2KRE7vow0lREqKDUut+1A=
 github.com/heliantheons/common v0.0.5/go.mod h1:PuOFsZFy2EB6hdbz7zu6mMncXU9h7YURGOEKuohwgTM=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=

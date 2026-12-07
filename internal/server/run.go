@@ -191,10 +191,6 @@ func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
 		return nil, errors.New("keryx: KERYX_AEGIS_ENDPOINT is required unless KERYX_AUTH_DISABLED=true")
 	}
 	audience := envOrDefault("KERYX_AEGIS_AUDIENCE", defaultAegisAudience)
-	requiredScope := defaultRequiredScope
-	if rawScope, ok := os.LookupEnv("KERYX_AUTH_REQUIRED_SCOPE"); ok {
-		requiredScope = strings.TrimSpace(rawScope)
-	}
 	var allowedClients []string
 	if rawClients := strings.TrimSpace(os.Getenv("KERYX_AUTH_ALLOWED_CLIENTS")); rawClients != "" {
 		allowedClients = strings.Split(rawClients, ",")
@@ -202,7 +198,6 @@ func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
 	return NewSATAuthenticator(SATAuthenticatorConfig{
 		AegisEndpoint:  aegisEndpoint,
 		Audience:       audience,
-		RequiredScope:  requiredScope,
 		AllowedClients: allowedClients,
 	})
 }

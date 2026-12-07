@@ -13,15 +13,11 @@ import (
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
-const (
-	defaultAegisAudience = "keryx"
-	defaultRequiredScope = "events:publish"
-)
+const defaultAegisAudience = "keryx"
 
 // AuthPrincipal represents the authenticated service identity extracted from an Aegis SAT.
 type AuthPrincipal struct {
 	ClientID string
-	Scopes   map[string]struct{}
 }
 
 // Authenticator validates incoming event ingest HTTP requests.
@@ -54,7 +50,6 @@ func (e *AuthError) Unwrap() error {
 type SATAuthenticatorConfig struct {
 	AegisEndpoint     string
 	Audience          string
-	RequiredScope     string
 	AllowedClients    []string
 	PublicKeyProvider aegiskey.Provider
 }
@@ -63,7 +58,6 @@ type SATAuthenticatorConfig struct {
 type SATAuthenticator struct {
 	decryptor      *aegisservice.Decryptor
 	audience       string
-	requiredScope  string
 	allowedClients map[string]struct{}
 }
 
@@ -96,7 +90,6 @@ func NewSATAuthenticator(cfg SATAuthenticatorConfig) (*SATAuthenticator, error) 
 	return &SATAuthenticator{
 		decryptor:      aegisservice.NewDecryptor(audience, nil, pubProvider),
 		audience:       audience,
-		requiredScope:  strings.TrimSpace(cfg.RequiredScope),
 		allowedClients: allowed,
 	}, nil
 }
@@ -137,7 +130,6 @@ func (a *SATAuthenticator) Authenticate(r *http.Request) (*AuthPrincipal, error)
 
 	return &AuthPrincipal{
 		ClientID: sat.ClientID(),
-		Scopes:   sat.Scopes(),
 	}, nil
 }
 
@@ -151,22 +143,7 @@ func (a *SATAuthenticator) authorizeSAT(sat *tokendef.ServiceAccessToken) error 
 			}
 		}
 	}
-	if a.requiredScope != "" && !hasScope(sat.Scopes(), a.requiredScope) {
-		return &AuthError{
-			Status:  http.StatusForbidden,
-			Code:    "insufficient_scope",
-			Message: "missing required scope: " + a.requiredScope,
-		}
-	}
 	return nil
-}
-
-func hasScope(scopes map[string]struct{}, required string) bool {
-	if _, ok := scopes["*"]; ok {
-		return true
-	}
-	_, ok := scopes[required]
-	return ok
 }
 
 func authErrorFrom(err error) *AuthError {
