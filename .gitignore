@@ -1,0 +1,4 @@
+# Local service config files may contain secrets.
+*.toml
+!example.toml
+build/

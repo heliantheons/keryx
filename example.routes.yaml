@@ -1,0 +1,23 @@
+stream:
+  name: CE_EVENTS
+  subject_prefix: ce
+  max_age: 168h
+  max_bytes: 2147483648
+  dupe_window: 2m
+
+dlq:
+  name: CE_DLQ
+  subject_prefix: ce_dlq
+  max_age: 720h
+  max_bytes: 536870912
+  dupe_window: 2m
+
+routes:
+  - name: chaos-mail-delivery
+    event_type: com.heliantheon.chaos.mail.delivery.requested.v1
+    source: urn:heliantheon:chaos:mail
+    target: http://chaos.heliantheon-system.svc.cluster.local:18000/internal/events/mail-delivery
+    concurrency: 2
+    max_deliver: 5
+    backoff_seconds: [10, 30, 60, 120, 300]
+    timeout: 15s
