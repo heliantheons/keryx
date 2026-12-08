@@ -13,8 +13,8 @@ import (
 
 const maxEventBodyBytes = 256 * 1024
 
-// Store is the durable event persistence boundary (NATS JetStream in production).
-type Store interface {
+// EventStore persists accepted CloudEvents into NATS JetStream.
+type EventStore interface {
 	Publish(ctx context.Context, subject, msgID string, payload []byte) error
 	Healthy() bool
 }
@@ -22,23 +22,26 @@ type Store interface {
 // GatewayOption configures optional behavior on Gateway.
 type GatewayOption func(*Gateway)
 
-// WithAuthenticator attaches an Authenticator for POST /v1/events and POST /.
+// WithAuthenticator attaches an Authenticator for POST /events.
 func WithAuthenticator(auth Authenticator) GatewayOption {
 	return func(g *Gateway) {
 		g.auth = auth
 	}
 }
 
-// Gateway serves CloudEvents v1.0 HTTP ingress (both structured and binary modes) and health checks.
+// Gateway accepts CloudEvents v1.0 over HTTP and writes them to EventStore.
 type Gateway struct {
-	store         Store
+	store         EventStore
 	subjectPrefix string
 	logger        *slog.Logger
 	auth          Authenticator
 }
 
-// NewGateway creates a CloudEvents HTTP gateway.
-func NewGateway(store Store, subjectPrefix string, logger *slog.Logger, opts ...GatewayOption) *Gateway {
+// NewGateway constructs a CloudEvents HTTP gateway.
+func NewGateway(store EventStore, subjectPrefix string, logger *slog.Logger, opts ...GatewayOption) *Gateway {
+	if strings.TrimSpace(subjectPrefix) == "" {
+		subjectPrefix = defaultStreamPrefix
+	}
 	gw := &Gateway{
 		store:         store,
 		subjectPrefix: subjectPrefix,
@@ -52,12 +55,11 @@ func NewGateway(store Store, subjectPrefix string, logger *slog.Logger, opts ...
 	return gw
 }
 
-// Handler returns the HTTP mux exposing /health, /v1/events, and /.
+// Handler returns the HTTP mux exposing GET /health and POST /events.
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", g.handleHealth)
-	mux.HandleFunc("POST /v1/events", g.handleIngest)
-	mux.HandleFunc("POST /", g.handleIngest)
+	mux.HandleFunc("POST /events", g.handleIngest)
 	return mux
 }
 
@@ -77,7 +79,7 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 			g.writeAuthError(w, r, err)
 			return
 		}
-		clientID = principal.ClientID
+		clientID = strings.TrimSpace(principal.ClientID)
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEventBodyBytes)
 	ev, err := cloudevents.NewEventFromHTTPRequest(r)
@@ -90,12 +92,16 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid CloudEvent request"})
 		return
 	}
+	if err := bindEventSource(ev, clientID); err != nil {
+		g.writeAuthError(w, r, err)
+		return
+	}
 	if err := validateCloudEvent(ev); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 
-	subject, err := SubjectForType(g.subjectPrefix, ev.Type())
+	subject, err := SubjectForEvent(g.subjectPrefix, ev.Source(), ev.Type())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -112,6 +118,7 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 			g.logger.ErrorContext(r.Context(), "persist cloud event failed",
 				"event_id", ev.ID(),
 				"event_type", ev.Type(),
+				"source", ev.Source(),
 				"subject", subject,
 				"error", err,
 			)
@@ -132,6 +139,7 @@ func (g *Gateway) handleIngest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":      true,
 		"id":      ev.ID(),
+		"source":  ev.Source(),
 		"subject": subject,
 	})
 }
@@ -152,6 +160,25 @@ func (g *Gateway) writeAuthError(w http.ResponseWriter, r *http.Request, err err
 		"error":   authErr.Code,
 		"message": authErr.Message,
 	})
+}
+
+func bindEventSource(ev *cloudevents.Event, clientID string) error {
+	if ev == nil || clientID == "" {
+		return nil
+	}
+	existing := strings.TrimSpace(ev.Source())
+	if existing == "" {
+		ev.SetSource(clientID)
+		return nil
+	}
+	if existing != clientID {
+		return &AuthError{
+			Status:  http.StatusForbidden,
+			Code:    "source_mismatch",
+			Message: "event source must match authenticated client_id",
+		}
+	}
+	return nil
 }
 
 func validateCloudEvent(ev *cloudevents.Event) error {

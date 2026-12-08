@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -42,10 +43,10 @@ func signTestToken(t *testing.T, sk paseto.V4AsymmetricSecretKey, tok tokendef.T
 	return pt.V4Sign(sk, nil)
 }
 
-func TestGatewaySATAuthentication(t *testing.T) {
+func TestGatewaySATAuthenticationAndSourceBinding(t *testing.T) {
 	sk, pubBytes := testSignKeyPair(t)
 	pubProvider := aegiskey.SingleOf(func(_ context.Context, clientID string) ([]byte, error) {
-		if clientID != "chaos" && clientID != "aegis" {
+		if clientID != "aegis" && clientID != "other" {
 			return nil, aegiskey.ErrNotFound
 		}
 		return pubBytes, nil
@@ -53,7 +54,7 @@ func TestGatewaySATAuthentication(t *testing.T) {
 
 	auth, err := NewSATAuthenticator(SATAuthenticatorConfig{
 		Audience:          "keryx",
-		AllowedClients:    []string{"chaos"},
+		AllowedClients:    []string{"aegis"},
 		PublicKeyProvider: pubProvider,
 	})
 	if err != nil {
@@ -67,28 +68,28 @@ func TestGatewaySATAuthentication(t *testing.T) {
 
 	validSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
-		ClientID("chaos").
+		ClientID("aegis").
 		Audience("keryx").
 		ExpiresIn(5*time.Minute).
 		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	wrongAudSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
-		ClientID("chaos").
+		ClientID("aegis").
 		Audience("other").
 		ExpiresIn(5*time.Minute).
 		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	disallowedClientSAT := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
-		ClientID("aegis").
+		ClientID("other").
 		Audience("keryx").
 		ExpiresIn(5*time.Minute).
 		Build(tokendef.NewServiceAccessTokenBuilder()))
 
 	uatToken := signTestToken(t, sk, tokendef.NewClaimsBuilder().
 		Issuer("https://aegis.example/api").
-		ClientID("chaos").
+		ClientID("aegis").
 		Audience("keryx").
 		Subject("v4.local.encrypted-user").
 		ExpiresIn(5*time.Minute).
@@ -97,27 +98,41 @@ func TestGatewaySATAuthentication(t *testing.T) {
 	tests := []struct {
 		name       string
 		authHeader string
+		source     string
 		wantStatus int
+		wantSubj   string
 	}{
-		{name: "missing header", authHeader: "", wantStatus: http.StatusUnauthorized},
-		{name: "malformed token", authHeader: "Bearer not-a-paseto", wantStatus: http.StatusUnauthorized},
-		{name: "wrong audience", authHeader: "Bearer " + wrongAudSAT, wantStatus: http.StatusUnauthorized},
-		{name: "uat rejected", authHeader: "Bearer " + uatToken, wantStatus: http.StatusUnauthorized},
-		{name: "client not in allowlist", authHeader: "Bearer " + disallowedClientSAT, wantStatus: http.StatusForbidden},
-		{name: "valid sat", authHeader: "Bearer " + validSAT, wantStatus: http.StatusAccepted},
+		{name: "missing header", authHeader: "", source: "aegis", wantStatus: http.StatusUnauthorized},
+		{name: "malformed token", authHeader: "Bearer not-a-paseto", source: "aegis", wantStatus: http.StatusUnauthorized},
+		{name: "wrong audience", authHeader: "Bearer " + wrongAudSAT, source: "aegis", wantStatus: http.StatusUnauthorized},
+		{name: "uat rejected", authHeader: "Bearer " + uatToken, source: "aegis", wantStatus: http.StatusUnauthorized},
+		{name: "client not in allowlist", authHeader: "Bearer " + disallowedClientSAT, source: "other", wantStatus: http.StatusForbidden},
+		{name: "spoofed source rejected", authHeader: "Bearer " + validSAT, source: "chaos", wantStatus: http.StatusForbidden},
+		{name: "valid sat with matching source", authHeader: "Bearer " + validSAT, source: "aegis", wantStatus: http.StatusAccepted, wantSubj: "ce.aegis.com.heliantheons.challenge.email-code.initiated"},
+		{name: "valid sat with omitted source auto-populated", authHeader: "Bearer " + validSAT, source: "", wantStatus: http.StatusAccepted, wantSubj: "ce.aegis.com.heliantheons.challenge.email-code.initiated"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ev, evErr := commoneventing.NewEvent("com.heliantheon.keryx.auth.v1", "sub-1", map[string]string{"ok": "1"})
-			if evErr != nil {
-				t.Fatalf("NewEvent() error = %v", evErr)
+			store.lastSubj = ""
+			var req *http.Request
+			var reqErr error
+			if tt.source == "" {
+				raw := []byte(`{"specversion":"1.0","id":"evt-nosrc","type":"com.heliantheons.challenge.email-code.initiated","subject":"ch-1","data":{"ok":"1"}}`)
+				req, reqErr = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/events", bytes.NewReader(raw))
+				if reqErr == nil {
+					req.Header.Set("Content-Type", commoneventing.ContentTypeCloudEvents)
+				}
+			} else {
+				ev, evErr := commoneventing.NewEvent("com.heliantheons.challenge.email-code.initiated", "ch-1", map[string]string{"ok": "1"})
+				if evErr != nil {
+					t.Fatalf("NewEvent() error = %v", evErr)
+				}
+				ev.SetSource(tt.source)
+				req, reqErr = cloudevents.NewHTTPRequestFromEvent(cloudevents.WithEncodingStructured(t.Context()), srv.URL+"/events", ev)
 			}
-			ev.SetSource("urn:heliantheon:chaos:mail")
-
-			req, reqErr := cloudevents.NewHTTPRequestFromEvent(cloudevents.WithEncodingStructured(t.Context()), srv.URL+"/v1/events", ev)
 			if reqErr != nil {
-				t.Fatalf("NewHTTPRequestFromEvent() error = %v", reqErr)
+				t.Fatalf("build request error = %v", reqErr)
 			}
 			if tt.authHeader != "" {
 				req.Header.Set("Authorization", tt.authHeader)
@@ -129,6 +144,9 @@ func TestGatewaySATAuthentication(t *testing.T) {
 			resp.Body.Close()
 			if resp.StatusCode != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+			if tt.wantSubj != "" && store.lastSubj != tt.wantSubj {
+				t.Fatalf("store.lastSubj = %q, want %q", store.lastSubj, tt.wantSubj)
 			}
 		})
 	}

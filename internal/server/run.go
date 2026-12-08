@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	cryptoutil "github.com/heliantheons/common/crypto"
 	commonlog "github.com/heliantheons/common/log"
 )
 
@@ -42,12 +43,17 @@ func RunFromEnv() error {
 	}
 	natsToken := strings.TrimSpace(os.Getenv("KERYX_NATS_TOKEN"))
 	configPath := strings.TrimSpace(os.Getenv("KERYX_CONFIG"))
+	extraAllowedHosts := splitCommaEnv("KERYX_DELIVERY_ALLOWED_HOSTS")
 
-	cfg, err := LoadConfig(configPath)
+	cfg, err := LoadConfig(configPath, extraAllowedHosts...)
 	if err != nil {
 		return err
 	}
 	authenticator, err := buildAuthenticator(logger)
+	if err != nil {
+		return err
+	}
+	deliverySigner, err := buildDeliverySigner()
 	if err != nil {
 		return err
 	}
@@ -69,7 +75,7 @@ func RunFromEnv() error {
 		return err
 	}
 
-	dispatcher, err := NewDispatcher(logger)
+	dispatcher, err := NewDispatcher(logger, WithDeliverySigner(deliverySigner))
 	if err != nil {
 		return err
 	}
@@ -94,6 +100,7 @@ func RunFromEnv() error {
 			"addr", addr,
 			"stream", cfg.Stream.Name,
 			"routes", len(cfg.Routes),
+			"signing_key_id", deliverySigner.KeyID(),
 		)
 		serverErrs <- server.ListenAndServe()
 	}()
@@ -181,6 +188,21 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func splitCommaEnv(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("KERYX_AUTH_DISABLED")), "true") {
 		logger.Warn("keryx SAT authentication disabled via KERYX_AUTH_DISABLED=true")
@@ -191,13 +213,30 @@ func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
 		return nil, errors.New("keryx: KERYX_AEGIS_ENDPOINT is required unless KERYX_AUTH_DISABLED=true")
 	}
 	audience := envOrDefault("KERYX_AEGIS_AUDIENCE", defaultAegisAudience)
-	var allowedClients []string
-	if rawClients := strings.TrimSpace(os.Getenv("KERYX_AUTH_ALLOWED_CLIENTS")); rawClients != "" {
-		allowedClients = strings.Split(rawClients, ",")
-	}
+	allowedClients := splitCommaEnv("KERYX_AUTH_ALLOWED_CLIENTS")
 	return NewSATAuthenticator(SATAuthenticatorConfig{
 		AegisEndpoint:  aegisEndpoint,
 		Audience:       audience,
 		AllowedClients: allowedClients,
 	})
+}
+
+func buildDeliverySigner() (cryptoutil.Signer, error) {
+	keyID := strings.TrimSpace(os.Getenv("KERYX_SIGNING_KEY_ID"))
+	if keyID == "" {
+		return nil, errors.New("keryx: KERYX_SIGNING_KEY_ID is required")
+	}
+	rawKey := strings.TrimSpace(os.Getenv("KERYX_SIGNING_PRIVATE_KEY"))
+	if rawKey == "" {
+		return nil, errors.New("keryx: KERYX_SIGNING_PRIVATE_KEY is required")
+	}
+	priv, err := cryptoutil.ParseEd25519PrivateKey(rawKey)
+	if err != nil {
+		return nil, fmt.Errorf("keryx: parse KERYX_SIGNING_PRIVATE_KEY: %w", err)
+	}
+	signer, err := cryptoutil.NewEd25519Signer(keyID, priv)
+	if err != nil {
+		return nil, fmt.Errorf("keryx: initialize delivery signer: %w", err)
+	}
+	return signer, nil
 }
