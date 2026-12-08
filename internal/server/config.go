@@ -4,6 +4,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,21 +31,34 @@ const (
 	defaultRouteConcurrency = 2
 	defaultRouteMaxDeliver  = 5
 	defaultRouteTimeout     = 15 * time.Second
+
+	clusterServiceSuffix = ".svc.cluster.local"
 )
 
 var (
-	eventTypePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	sourceTokenPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	eventTypePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+	eventSegmentRegex  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	routeNamePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	streamNamePattern  = regexp.MustCompile(`^[A-Z0-9_-]{1,64}$`)
 	prefixTokenPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	defaultBackoffSecs = []int{10, 30, 60, 120, 300}
 )
 
-// Config defines the JetStream streams and HTTP delivery routes for Keryx.
+// Config defines the JetStream streams, delivery policy, and HTTP routes for Keryx.
 type Config struct {
-	Stream StreamConfig  `yaml:"stream"`
-	DLQ    StreamConfig  `yaml:"dlq"`
-	Routes []RouteConfig `yaml:"routes"`
+	Stream   StreamConfig   `yaml:"stream"`
+	DLQ      StreamConfig   `yaml:"dlq"`
+	Delivery DeliveryConfig `yaml:"delivery"`
+	Routes   []RouteConfig  `yaml:"routes"`
+}
+
+// DeliveryConfig restricts which HTTP subscriber targets Keryx is allowed to deliver to.
+// By default only cluster-internal *.svc.cluster.local endpoints are permitted; any external
+// or LAN target must be explicitly allowlisted in AllowedHosts and use HTTPS.
+type DeliveryConfig struct {
+	AllowClusterSvc *bool    `yaml:"allow_cluster_svc"`
+	AllowedHosts    []string `yaml:"allowed_hosts"`
 }
 
 // StreamConfig configures one JetStream stream.
@@ -56,7 +70,7 @@ type StreamConfig struct {
 	DupeWindow    time.Duration `yaml:"dupe_window"`
 }
 
-// RouteConfig maps a CloudEvent type (and optional source) to an HTTP subscriber.
+// RouteConfig maps a CloudEvent type pattern (and optional source) to an HTTP subscriber.
 type RouteConfig struct {
 	Name           string        `yaml:"name"`
 	EventType      string        `yaml:"event_type"`
@@ -76,10 +90,13 @@ func DefaultConfig() *Config {
 }
 
 // LoadConfig loads a YAML routes file (or returns DefaultConfig when path is empty).
-func LoadConfig(path string) (*Config, error) {
+func LoadConfig(path string, extraAllowedHosts ...string) (*Config, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
-		return DefaultConfig(), nil
+		cfg := DefaultConfig()
+		cfg.Delivery.AllowedHosts = append(cfg.Delivery.AllowedHosts, extraAllowedHosts...)
+		cfg.applyDefaults()
+		return cfg, nil
 	}
 	cleanPath := filepath.Clean(trimmed)
 	// #nosec G304,G703 -- config path comes from trusted operator environment configuration
@@ -91,6 +108,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("keryx: parse config %s: %w", cleanPath, err)
 	}
+	cfg.Delivery.AllowedHosts = append(cfg.Delivery.AllowedHosts, extraAllowedHosts...)
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -98,7 +116,7 @@ func LoadConfig(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Validate checks stream settings and all route definitions.
+// Validate checks stream settings, delivery policy, and all route definitions.
 func (c *Config) Validate() error {
 	if err := validateStreamConfig("stream", c.Stream); err != nil {
 		return err
@@ -112,20 +130,121 @@ func (c *Config) Validate() error {
 
 	seenNames := make(map[string]struct{}, len(c.Routes))
 	for i := range c.Routes {
-		if err := validateRouteConfig(c.Routes[i], seenNames); err != nil {
+		if err := validateRouteConfig(c.Routes[i], c.Delivery, seenNames); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SubjectForType validates an event type and returns its full NATS subject.
-func SubjectForType(prefix, eventType string) (string, error) {
-	trimmed := strings.TrimSpace(eventType)
-	if !eventTypePattern.MatchString(trimmed) || strings.Contains(trimmed, "..") || strings.HasSuffix(trimmed, ".") {
+// ValidateSource validates that a CloudEvent source is a single NATS-safe identifier (e.g. SAT client_id).
+func ValidateSource(source string) error {
+	trimmed := strings.TrimSpace(source)
+	if !sourceTokenPattern.MatchString(trimmed) {
+		return fmt.Errorf("keryx: invalid event source %q", source)
+	}
+	return nil
+}
+
+// SubjectForEvent validates source and exact event type and returns the full NATS subject ce.<source>.<type>.
+func SubjectForEvent(prefix, source, eventType string) (string, error) {
+	if err := ValidateSource(source); err != nil {
+		return "", err
+	}
+	trimmedType := strings.TrimSpace(eventType)
+	if !eventTypePattern.MatchString(trimmedType) || strings.Contains(trimmedType, "..") || strings.HasSuffix(trimmedType, ".") {
 		return "", fmt.Errorf("keryx: invalid event type %q", eventType)
 	}
-	return prefix + "." + trimmed, nil
+	return prefix + "." + strings.TrimSpace(source) + "." + trimmedType, nil
+}
+
+// FilterSubjectForRoute validates a route's event_type pattern (supporting NATS '*' and trailing '>')
+// and optional source filter, returning the JetStream consumer FilterSubject.
+func FilterSubjectForRoute(prefix string, route RouteConfig) (string, error) {
+	trimmedType := strings.TrimSpace(route.EventType)
+	if err := validateEventTypePattern(trimmedType); err != nil {
+		return "", err
+	}
+	sourceToken := "*"
+	if trimmedSource := strings.TrimSpace(route.Source); trimmedSource != "" {
+		if err := ValidateSource(trimmedSource); err != nil {
+			return "", err
+		}
+		sourceToken = trimmedSource
+	}
+	return prefix + "." + sourceToken + "." + trimmedType, nil
+}
+
+// ValidateDeliveryTarget enforces the Keryx outbound delivery network policy for one route target URL.
+func ValidateDeliveryTarget(target string, policy DeliveryConfig) error {
+	if err := commoneventing.ValidateEndpoint(target); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return fmt.Errorf("keryx: parse target %q: %w", target, err)
+	}
+	hostname := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	hostPort := strings.ToLower(strings.TrimSpace(parsed.Host))
+
+	if policy.allowClusterSvc() && isClusterServiceHost(hostname) {
+		return nil
+	}
+	if !policy.isHostAllowed(hostname, hostPort) {
+		return fmt.Errorf("keryx: target host %q is not allowed by delivery policy (must be *%s or listed in delivery.allowed_hosts)", hostPort, clusterServiceSuffix)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("keryx: non-cluster target %q must use https", target)
+	}
+	return nil
+}
+
+func (d DeliveryConfig) allowClusterSvc() bool {
+	if d.AllowClusterSvc == nil {
+		return true
+	}
+	return *d.AllowClusterSvc
+}
+
+func (d DeliveryConfig) isHostAllowed(hostname, hostPort string) bool {
+	for _, raw := range d.AllowedHosts {
+		allowed := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if allowed == "" {
+			continue
+		}
+		if allowed == hostname || allowed == hostPort {
+			return true
+		}
+	}
+	return false
+}
+
+func isClusterServiceHost(hostname string) bool {
+	return len(hostname) > len(clusterServiceSuffix) && strings.HasSuffix(hostname, clusterServiceSuffix)
+}
+
+func validateEventTypePattern(pattern string) error {
+	if pattern == "" || len(pattern) > 128 {
+		return fmt.Errorf("keryx: invalid route event_type %q", pattern)
+	}
+	segments := strings.Split(pattern, ".")
+	for i, seg := range segments {
+		switch seg {
+		case "":
+			return fmt.Errorf("keryx: invalid route event_type %q", pattern)
+		case "*":
+			continue
+		case ">":
+			if i != len(segments)-1 {
+				return fmt.Errorf("keryx: wildcard '>' must be the last segment in %q", pattern)
+			}
+		default:
+			if !eventSegmentRegex.MatchString(seg) {
+				return fmt.Errorf("keryx: invalid route event_type segment %q in %q", seg, pattern)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {
@@ -143,6 +262,13 @@ func (c *Config) applyDefaults() {
 		MaxBytes:      defaultDLQMaxBytes,
 		DupeWindow:    defaultDupeWindow,
 	})
+	normalizedHosts := make([]string, 0, len(c.Delivery.AllowedHosts))
+	for _, h := range c.Delivery.AllowedHosts {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			normalizedHosts = append(normalizedHosts, trimmed)
+		}
+	}
+	c.Delivery.AllowedHosts = normalizedHosts
 	for i := range c.Routes {
 		applyRouteDefaults(&c.Routes[i])
 	}
@@ -195,7 +321,7 @@ func validateStreamConfig(label string, s StreamConfig) error {
 	return nil
 }
 
-func validateRouteConfig(r RouteConfig, seen map[string]struct{}) error {
+func validateRouteConfig(r RouteConfig, delivery DeliveryConfig, seen map[string]struct{}) error {
 	if !routeNamePattern.MatchString(r.Name) {
 		return fmt.Errorf("keryx: route name %q is invalid", r.Name)
 	}
@@ -203,10 +329,10 @@ func validateRouteConfig(r RouteConfig, seen map[string]struct{}) error {
 		return fmt.Errorf("keryx: duplicate route name %q", r.Name)
 	}
 	seen[r.Name] = struct{}{}
-	if _, err := SubjectForType("ce", r.EventType); err != nil {
+	if _, err := FilterSubjectForRoute("ce", r); err != nil {
 		return fmt.Errorf("keryx: route %q: %w", r.Name, err)
 	}
-	if err := commoneventing.ValidateEndpoint(r.Target); err != nil {
+	if err := ValidateDeliveryTarget(r.Target, delivery); err != nil {
 		return fmt.Errorf("keryx: route %q target: %w", r.Name, err)
 	}
 	for _, secs := range r.BackoffSeconds {

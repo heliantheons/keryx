@@ -12,11 +12,15 @@ dlq:
   max_bytes: 536870912
   dupe_window: 2m
 
+delivery:
+  allow_cluster_svc: true
+  allowed_hosts: []
+
 routes:
-  - name: chaos-mail-delivery
-    event_type: com.heliantheon.chaos.mail.delivery.requested.v1
-    source: urn:heliantheon:chaos:mail
-    target: http://chaos.heliantheon-system.svc.cluster.local:18000/internal/events/mail-delivery
+  - name: chaos-mail-challenge
+    source: aegis
+    event_type: com.heliantheons.challenge.email-code.initiated
+    target: http://chaos.heliantheon-system.svc.cluster.local:18000/events/mail
     concurrency: 2
     max_deliver: 5
     backoff_seconds: [10, 30, 60, 120, 300]

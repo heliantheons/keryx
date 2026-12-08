@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,9 @@ import (
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	cryptoutil "github.com/heliantheons/common/crypto"
+	commoneventing "github.com/heliantheons/common/eventing"
 )
 
 const (
@@ -34,14 +38,25 @@ type DLQRecord struct {
 	Event     json.RawMessage `json:"event"`
 }
 
+// DispatcherOption configures optional behavior on Dispatcher.
+type DispatcherOption func(*Dispatcher)
+
+// WithDeliverySigner attaches a Signer used to sign every outbound HTTP delivery request.
+func WithDeliverySigner(signer cryptoutil.Signer) DispatcherOption {
+	return func(d *Dispatcher) {
+		d.signer = signer
+	}
+}
+
 // Dispatcher delivers CloudEvents from JetStream routes to HTTP subscribers.
 type Dispatcher struct {
 	httpClient *http.Client
+	signer     cryptoutil.Signer
 	logger     *slog.Logger
 }
 
 // NewDispatcher creates a Dispatcher with redirect protection and pooled connections.
-func NewDispatcher(logger *slog.Logger) (*Dispatcher, error) {
+func NewDispatcher(logger *slog.Logger, opts ...DispatcherOption) (*Dispatcher, error) {
 	baseTransport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, errors.New("keryx: unexpected default HTTP transport")
@@ -52,7 +67,7 @@ func NewDispatcher(logger *slog.Logger) (*Dispatcher, error) {
 		KeepAlive: httpKeepAlive,
 	}).DialContext
 
-	return &Dispatcher{
+	d := &Dispatcher{
 		httpClient: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -60,7 +75,13 @@ func NewDispatcher(logger *slog.Logger) (*Dispatcher, error) {
 			},
 		},
 		logger: logger,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
+	return d, nil
 }
 
 // ShouldDeliver returns true when the CloudEvent matches the route's optional source filter.
@@ -86,14 +107,25 @@ func BackoffForAttempt(route RouteConfig, attempt uint64) time.Duration {
 	return time.Duration(route.BackoffSeconds[idx]) * time.Second
 }
 
-// Deliver posts the CloudEvent in structured mode to route.Target and requires a 2xx response.
+// Deliver posts the CloudEvent in structured JSON mode to route.Target, signs the request
+// with the configured delivery signer, and requires a 2xx response.
 func (d *Dispatcher) Deliver(ctx context.Context, route RouteConfig, ev cloudevents.Event) error {
 	deliverCtx, cancel := context.WithTimeout(ctx, route.Timeout)
 	defer cancel()
 
-	req, err := cloudevents.NewHTTPRequestFromEvent(cloudevents.WithEncodingStructured(deliverCtx), route.Target, ev)
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("marshal subscriber event: %w", err)
+	}
+	req, err := http.NewRequestWithContext(deliverCtx, http.MethodPost, route.Target, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build subscriber request: %w", err)
+	}
+	req.Header.Set("Content-Type", commoneventing.ContentTypeCloudEvents)
+	if d.signer != nil {
+		if err := commoneventing.SignRequest(deliverCtx, d.signer, req, body, time.Now().UTC()); err != nil {
+			return fmt.Errorf("sign subscriber request: %w", err)
+		}
 	}
 
 	resp, err := d.httpClient.Do(req)
@@ -140,6 +172,7 @@ func StartRouteWorkers(ctx context.Context, js jetstream.JetStream, cfg *Config,
 		}
 		logger.Info("route worker started",
 			"route", route.Name,
+			"source", route.Source,
 			"event_type", route.EventType,
 			"target", route.Target,
 			"concurrency", route.Concurrency,
@@ -149,7 +182,7 @@ func StartRouteWorkers(ctx context.Context, js jetstream.JetStream, cfg *Config,
 }
 
 func ensureRouteConsumer(ctx context.Context, js jetstream.JetStream, cfg *Config, route RouteConfig) (jetstream.Consumer, error) {
-	filterSubject, err := SubjectForType(cfg.Stream.SubjectPrefix, route.EventType)
+	filterSubject, err := FilterSubjectForRoute(cfg.Stream.SubjectPrefix, route)
 	if err != nil {
 		return nil, err
 	}
