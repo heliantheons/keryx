@@ -18,7 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commoneventing "github.com/heliantheons/common/eventing"
 )
 
@@ -42,7 +42,7 @@ type DLQRecord struct {
 type DispatcherOption func(*Dispatcher)
 
 // WithDeliverySigner attaches a Signer used to sign every outbound HTTP delivery request.
-func WithDeliverySigner(signer cryptoutil.Signer) DispatcherOption {
+func WithDeliverySigner(signer asymmetric.Signer) DispatcherOption {
 	return func(d *Dispatcher) {
 		d.signer = signer
 	}
@@ -51,7 +51,7 @@ func WithDeliverySigner(signer cryptoutil.Signer) DispatcherOption {
 // Dispatcher delivers CloudEvents from JetStream routes to HTTP subscribers.
 type Dispatcher struct {
 	httpClient *http.Client
-	signer     cryptoutil.Signer
+	signer     asymmetric.Signer
 	logger     *slog.Logger
 }
 
