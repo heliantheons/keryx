@@ -52,8 +52,10 @@ github.com/heliantheons/aegis-go/service v0.0.4 h1:AgLqp9i9PFVw0VurFYr28plI+++fG
 github.com/heliantheons/aegis-go/service v0.0.4/go.mod h1:fURElPSQszC5BPx5L/FEmdNXnFCYvQ76oZyCQPAPvH8=
 github.com/heliantheons/aegis-go/utilities v0.0.4 h1:fY+G8L6X7ByM6X6W5R9WPRBAoCUkDfOdEU8YBJh6Il8=
 github.com/heliantheons/aegis-go/utilities v0.0.4/go.mod h1:8a5JROm/8c7u0HNNR6KMVaP1LPMwhkg6j8hXfltqfqY=
-github.com/heliantheons/common v0.0.8 h1:xv26p57e1Z2brvDkql35FrjbqmlvfSf8HkDhL/TsekI=
-github.com/heliantheons/common v0.0.8/go.mod h1:PuOFsZFy2EB6hdbz7zu6mMncXU9h7YURGOEKuohwgTM=
+github.com/heliantheons/common v0.0.9 h1:LEMfOY5RDApcAIEBysEvkUNQEEZU9Y2l0rkSzIQrEAg=
+github.com/heliantheons/common v0.0.9/go.mod h1:93nTW9mMxeBAwQ/NT6/uvGTZ1XaQGqAcAWj9ICB69tM=
+github.com/heliantheons/common/crypto/asymmetric v0.1.0 h1:2splEDeDy7nFu538l/ILvM1Am8Im5Nnj/4ELOl+xOUI=
+github.com/heliantheons/common/crypto/asymmetric v0.1.0/go.mod h1:aQRxKAdlhxNDxX4gz7PltVwIROWWtM1EMwG/YOsbZSI=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/klauspost/compress v1.19.2 h1:hMRETovs/pu/dVWN7zIT1PGG8t509MwT6bO7XSi26R8=

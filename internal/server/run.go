@@ -16,7 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	cryptoutil "github.com/heliantheons/common/crypto"
+	"github.com/heliantheons/common/crypto/asymmetric"
 	commonlog "github.com/heliantheons/common/log"
 )
 
@@ -86,7 +86,7 @@ type runtimeConfig struct {
 	natsToken      string
 	cfg            *Config
 	authenticator  Authenticator
-	deliverySigner cryptoutil.Signer
+	deliverySigner asymmetric.Signer
 }
 
 func loadRuntimeFromEnv(logger *slog.Logger) (*runtimeConfig, error) {
@@ -244,7 +244,7 @@ func buildAuthenticator(logger *slog.Logger) (Authenticator, error) {
 	})
 }
 
-func buildDeliverySigner() (cryptoutil.Signer, error) {
+func buildDeliverySigner() (asymmetric.Signer, error) {
 	keyID := strings.TrimSpace(os.Getenv("KERYX_SIGNING_KEY_ID"))
 	if keyID == "" {
 		return nil, errors.New("keryx: KERYX_SIGNING_KEY_ID is required")
@@ -253,11 +253,11 @@ func buildDeliverySigner() (cryptoutil.Signer, error) {
 	if rawKey == "" {
 		return nil, errors.New("keryx: KERYX_SIGNING_PRIVATE_KEY is required")
 	}
-	priv, err := cryptoutil.ParseEd25519PrivateKey(rawKey)
+	priv, err := asymmetric.ParseEd25519PrivateKey(rawKey)
 	if err != nil {
 		return nil, fmt.Errorf("keryx: parse KERYX_SIGNING_PRIVATE_KEY: %w", err)
 	}
-	signer, err := cryptoutil.NewEd25519Signer(keyID, priv)
+	signer, err := asymmetric.NewEd25519Signer(keyID, priv)
 	if err != nil {
 		return nil, fmt.Errorf("keryx: initialize delivery signer: %w", err)
 	}
